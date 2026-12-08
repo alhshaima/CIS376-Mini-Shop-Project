@@ -24,9 +24,9 @@ def seed():
         if database.scalar(select(Product).limit(1)) is None:
             database.add_all(
                 [
-                    Product(name="Python Pocket Guide", description="A compact reference for Python fundamentals.", price="18.99", category=categories["Books"]),
-                    Product(name="Desk Plant", description="A low-maintenance plant for a study space.", price="12.50", category=categories["Home"]),
-                    Product(name="USB-C Study Lamp", description="An adjustable lamp with three brightness levels.", price="27.00", category=categories["Technology"]),
+                    Product(name="Python Pocket Guide", description="A compact reference for Python fundamentals.", price="18.99", stock_quantity=100, category=categories["Books"]),
+                    Product(name="Desk Plant", description="A low-maintenance plant for a study space.", price="12.50", stock_quantity=100, category=categories["Home"]),
+                    Product(name="USB-C Study Lamp", description="An adjustable lamp with three brightness levels.", price="27.00", stock_quantity=100, category=categories["Technology"]),
                 ]
             )
 

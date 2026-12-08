@@ -1,0 +1,14 @@
+{% extends "base.html" %}
+{% block title %}Order #{{ order.id }} - Mini Shop{% endblock %}
+{% block content %}
+<a href="{{ url_for('account.admin_orders' if admin else 'account.orders') }}">Back to {{ 'orders' if admin else 'order history' }}</a>
+<div class="card card-body shadow-sm mt-3 p-4">
+<h1 class="fw-bold">Order #{{ order.id }}</h1>
+<p>Placed: {{ order.created_at.strftime('%Y-%m-%d %H:%M') }} UTC</p>
+<p>Status: <strong>{{ order.status }}</strong></p>
+<dl class="row"><dt class="col-sm-3">Customer</dt><dd class="col-sm-9">{{ order.customer_name }}</dd><dt class="col-sm-3">Email</dt><dd class="col-sm-9">{{ order.email }}</dd><dt class="col-sm-3">Shipping address</dt><dd class="col-sm-9">{{ order.address }}</dd></dl>
+<div class="table-responsive"><table class="table align-middle"><thead><tr><th>Product</th><th>Quantity</th><th>Unit price</th><th>Subtotal</th></tr></thead><tbody>{% for item in order.items %}<tr><td>{{ item.product_name }}</td><td>{{ item.quantity }}</td><td>${{ '%.2f'|format(item.price_at_purchase) }}</td><td>${{ '%.2f'|format(item.line_total) }}</td></tr>{% endfor %}</tbody></table></div>
+<p class="fs-5">Total: <strong>${{ '%.2f'|format(order.total) }}</strong></p>
+{% if admin %}{% if order.next_status() %}<form method="post" action="{{ url_for('account.admin_order_status', order_id=order.id) }}" class="d-flex flex-wrap gap-2 align-items-center"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><label for="status">Next permitted status</label><select class="form-select w-auto" id="status" name="status"><option value="{{ order.next_status() }}">{{ order.next_status() }}</option></select><button class="btn btn-primary">Update status</button></form>{% else %}<p class="text-secondary">No further status transitions are permitted.</p>{% endif %}{% endif %}
+</div>
+{% endblock %}

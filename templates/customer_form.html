@@ -1,0 +1,15 @@
+{% extends "base.html" %}
+{% block title %}{{ heading }} - Mini Shop{% endblock %}
+{% block content %}
+<form method="post" class="card card-body shadow-sm mx-auto p-4" style="max-width: 46rem">
+  <h1 class="fw-bold h3 mb-3">{{ heading }}</h1>
+  {% if errors %}<div class="alert alert-danger" role="alert"><ul class="mb-0">{% for error in errors %}<li>{{ error }}</li>{% endfor %}</ul></div>{% endif %}
+  <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+  <label class="form-label">Full name<input class="form-control" name="full_name" value="{{ values.full_name }}" minlength="2" maxlength="100" required></label>
+  <label class="form-label">Email<input class="form-control" type="email" name="email" value="{{ values.email }}" maxlength="255" required></label>
+  <label class="form-label">Phone (optional)<input class="form-control" type="tel" name="phone" value="{{ values.phone }}" maxlength="20"></label>
+  <label class="form-label">Address (optional)<textarea class="form-control" name="address" maxlength="255" rows="3">{{ values.address }}</textarea></label>
+  {% if create %}<label class="form-label">Initial password<input class="form-control" type="password" name="password" minlength="8" maxlength="128" autocomplete="new-password" required></label><small class="text-secondary mb-3">Use a unique password of at least 8 characters.</small>{% endif %}
+  <div class="d-flex flex-wrap gap-2"><button class="btn btn-primary">Save</button><a class="btn btn-outline-secondary" href="{{ back }}">Cancel</a></div>
+</form>
+{% endblock %}

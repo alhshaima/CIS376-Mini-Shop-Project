@@ -2,3 +2,13 @@ body { min-height: 100vh; }
 .product-image { height: 12rem; display: grid; place-items: center; font-size: 4rem; background: linear-gradient(135deg, #dbeafe, #ccfbf1); }
 .product-detail-image { min-height: 22rem; display: grid; place-items: center; font-size: 6rem; background: linear-gradient(135deg, #dbeafe, #ccfbf1); }
 
+
+.cart-quantity { width: 6rem; }
+.navbar-nav .nav-link { white-space: normal; }
+.navbar form { margin: 0; }
+.product-image img, .product-detail-image img { max-width: 100%; }
+@media (max-width: 575.98px) {
+  .navbar-nav { width: 100%; }
+  .product-detail-image { min-height: 12rem; }
+  .card-body { overflow-wrap: anywhere; }
+}

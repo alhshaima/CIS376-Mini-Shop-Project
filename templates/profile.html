@@ -1,0 +1,15 @@
+{% extends "base.html" %}
+{% block title %}My profile - Mini Shop{% endblock %}
+{% block content %}
+<h1 class="fw-bold mb-4">My profile</h1>
+<div class="card card-body shadow-sm" style="max-width: 48rem">
+  <dl class="row mb-3">
+    <dt class="col-sm-4">Full name</dt><dd class="col-sm-8">{{ customer.full_name }}</dd>
+    <dt class="col-sm-4">Email</dt><dd class="col-sm-8">{{ customer.email }}</dd>
+    <dt class="col-sm-4">Phone</dt><dd class="col-sm-8">{{ customer.phone or 'Not provided' }}</dd>
+    <dt class="col-sm-4">Address</dt><dd class="col-sm-8">{{ customer.address or 'Not provided' }}</dd>
+    <dt class="col-sm-4">Account status</dt><dd class="col-sm-8">{{ customer.account_status }}</dd>
+  </dl>
+  <div class="d-flex flex-wrap gap-2"><a class="btn btn-primary" href="{{ url_for('account.profile_edit') }}">Edit profile</a><a class="btn btn-outline-secondary" href="{{ url_for('account.change_password') }}">Change password</a></div>
+</div>
+{% endblock %}

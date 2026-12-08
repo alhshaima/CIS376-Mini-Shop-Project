@@ -8,14 +8,29 @@
   <link href="/static/styles.css" rel="stylesheet">
 </head>
 <body class="bg-light">
-  <nav class="navbar navbar-expand navbar-dark bg-dark">
-    <div class="container">
+  <nav class="navbar navbar-expand-lg navbar-dark bg-dark">
+    <div class="container flex-wrap gap-2">
       <a class="navbar-brand fw-bold" href="/">Mini Shop</a>
-      <div class="navbar-nav ms-auto align-items-center">
+      <div class="navbar-nav ms-lg-auto flex-row flex-wrap gap-2 align-items-center">
         <a class="nav-link" href="/">Products</a>
         <a class="nav-link" href="/cart">Cart ({{ cart_count }})</a>
+        {% if current_customer %}
+          <span class="navbar-text">{{ current_customer.full_name }}</span>
+          <a class="nav-link" href="{{ url_for('account.profile') }}">Profile</a>
+          <a class="nav-link" href="{{ url_for('account.orders') }}">Order history</a>
+          <a class="nav-link" href="{{ url_for('account.wishlist') }}">Wishlist</a>
+          <form method="post" action="{{ url_for('customer_logout') }}">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+            <button class="btn btn-link nav-link">Customer logout</button>
+          </form>
+        {% elif not current_admin %}
+          <a class="nav-link" href="{{ url_for('customer_register') }}">Register</a>
+          <a class="nav-link" href="{{ url_for('customer_login') }}">Customer login</a>
+        {% endif %}
         {% if current_admin %}
           <a class="nav-link" href="/admin">Admin</a>
+          <a class="nav-link" href="{{ url_for('account.admin_customers') }}">Customers</a>
+          <a class="nav-link" href="{{ url_for('account.admin_orders') }}">Orders</a>
           <form method="post" action="/admin/logout">
             <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
             <button class="btn btn-link nav-link">Logout</button>
@@ -27,7 +42,7 @@
     </div>
   </nav>
 
-  <main class="container py-5">
+  <main class="container py-3 py-md-5">
     {% for message in messages %}
       <div class="alert alert-{{ message.category }}" role="alert">{{ message.text }}</div>
     {% endfor %}
@@ -35,4 +50,3 @@
   </main>
 </body>
 </html>
-

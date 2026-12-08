@@ -1,9 +1,10 @@
 """SQLAlchemy models for the inherited Mini Shop database."""
 
 from datetime import UTC, datetime
+from secrets import token_hex
 from decimal import Decimal
 
-from sqlalchemy import Boolean, DateTime, ForeignKey, Numeric, String, Text
+from sqlalchemy import Boolean, DateTime, ForeignKey, Numeric, String, Text, UniqueConstraint, CheckConstraint
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 from pwdlib import PasswordHash
 
@@ -26,10 +27,12 @@ class Category(Base):
 
 class Product(Base):
     __tablename__ = "products"
+    __table_args__ = (CheckConstraint("stock_quantity >= 0"),)
     id: Mapped[int] = mapped_column(primary_key=True)
     name: Mapped[str] = mapped_column(String(120), nullable=False)
     description: Mapped[str] = mapped_column(Text, default="", nullable=False)
     price: Mapped[Decimal] = mapped_column(Numeric(10, 2), nullable=False)
+    stock_quantity: Mapped[int] = mapped_column(default=0, server_default="0", nullable=False)
     image_url: Mapped[str] = mapped_column(String(500), default="", nullable=False)
     is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
     category_id: Mapped[int] = mapped_column(ForeignKey("categories.id"), nullable=False)
@@ -53,14 +56,23 @@ class Admin(Base):
 
 class Order(Base):
     __tablename__ = "orders"
+    customer_id: Mapped[int | None] = mapped_column(ForeignKey("customers.id"), nullable=True)
+    checkout_token: Mapped[str | None] = mapped_column(String(64), unique=True, nullable=True)
+    customer: Mapped["Customer | None"] = relationship(back_populates="orders")
     id: Mapped[int] = mapped_column(primary_key=True)
     customer_name: Mapped[str] = mapped_column(String(120), nullable=False)
     email: Mapped[str] = mapped_column(String(200), nullable=False)
     address: Mapped[str] = mapped_column(Text, nullable=False)
     total: Mapped[Decimal] = mapped_column(Numeric(10, 2), nullable=False)
-    status: Mapped[str] = mapped_column(String(40), default="Placed", nullable=False)
+    status: Mapped[str] = mapped_column(String(40), default="Created", nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
     items: Mapped[list["OrderItem"]] = relationship(back_populates="order", cascade="all, delete-orphan")
+
+    def next_status(self):
+        return {"Created": "Confirmed", "Confirmed": "Processing", "Processing": "Completed"}.get(self.status)
+
+    def can_transition_to(self, status):
+        return self.next_status() is not None and self.next_status() == status
 
 
 class OrderItem(Base):
@@ -76,3 +88,72 @@ class OrderItem(Base):
     @property
     def line_total(self):
         return self.price_at_purchase * self.quantity
+
+
+class Customer(Base):
+    __tablename__ = "customers"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    full_name: Mapped[str] = mapped_column(String(100), nullable=False)
+    email: Mapped[str] = mapped_column(String(255), unique=True, nullable=False)
+    password_hash: Mapped[str] = mapped_column(String(255), nullable=False)
+    phone: Mapped[str | None] = mapped_column(String(20), nullable=True)
+    address: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    account_status: Mapped[str] = mapped_column(String(20), default="Active", nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
+    cart: Mapped["Cart | None"] = relationship(back_populates="customer", cascade="all, delete-orphan")
+    orders: Mapped[list["Order"]] = relationship(back_populates="customer")
+    auth_version: Mapped[str] = mapped_column(String(64), default=lambda: token_hex(32), nullable=False)
+    wishlist: Mapped["Wishlist | None"] = relationship(back_populates="customer", cascade="all, delete-orphan")
+
+    def set_password(self, password: str):
+        self.password_hash = password_hasher.hash(password)
+
+    def check_password(self, password: str):
+        return password_hasher.verify(password, self.password_hash)
+
+
+class Cart(Base):
+    __tablename__ = "carts"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    customer_id: Mapped[int] = mapped_column(ForeignKey("customers.id"), unique=True, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, onupdate=utc_now)
+    customer: Mapped["Customer"] = relationship(back_populates="cart")
+    items: Mapped[list["CartItem"]] = relationship(back_populates="cart", cascade="all, delete-orphan")
+
+
+class CartItem(Base):
+    __tablename__ = "cart_items"
+    __table_args__ = (UniqueConstraint("cart_id", "product_id"), CheckConstraint("quantity > 0"))
+    id: Mapped[int] = mapped_column(primary_key=True)
+    cart_id: Mapped[int] = mapped_column(ForeignKey("carts.id"), nullable=False)
+    product_id: Mapped[int] = mapped_column(ForeignKey("products.id"), nullable=False)
+    quantity: Mapped[int] = mapped_column(default=1, nullable=False)
+    added_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
+    cart: Mapped["Cart"] = relationship(back_populates="items")
+    product: Mapped["Product"] = relationship()
+
+    @property
+    def line_total(self):
+        return self.product.price * self.quantity
+
+
+class Wishlist(Base):
+    __tablename__ = "wishlists"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    customer_id: Mapped[int] = mapped_column(ForeignKey("customers.id"), unique=True, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, onupdate=utc_now)
+    customer: Mapped[Customer] = relationship(back_populates="wishlist")
+    items: Mapped[list["WishlistItem"]] = relationship(back_populates="wishlist", cascade="all, delete-orphan")
+
+
+class WishlistItem(Base):
+    __tablename__ = "wishlist_items"
+    __table_args__ = (UniqueConstraint("wishlist_id", "product_id"),)
+    id: Mapped[int] = mapped_column(primary_key=True)
+    wishlist_id: Mapped[int] = mapped_column(ForeignKey("wishlists.id"), nullable=False)
+    product_id: Mapped[int] = mapped_column(ForeignKey("products.id"), nullable=False)
+    added_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
+    wishlist: Mapped[Wishlist] = relationship(back_populates="items")
+    product: Mapped[Product] = relationship()

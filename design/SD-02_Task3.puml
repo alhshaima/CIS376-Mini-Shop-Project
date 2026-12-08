@@ -1,0 +1,32 @@
+@startuml
+title SD-02 — Customer Login and Authenticated Request (revised)
+actor Customer
+participant AuthRoute
+participant "Database / SQLAlchemy" as DB
+participant "Flask session" as Session
+Customer -> AuthRoute : submit login + CSRF
+AuthRoute -> DB : find customer / verify hashed password
+alt valid credentials and Active
+  opt guest cart exists
+    ref over AuthRoute, DB : SD-04: validate, merge, commit or rollback
+  end
+  alt no merge storage failure
+    AuthRoute -> Session : clear guest session; set customer ID, auth_version, last_activity, CSRF
+    AuthRoute --> Customer : redirect to catalog
+  else merge storage failure
+    AuthRoute --> Customer : retry login; guest cart preserved
+  end
+else invalid credentials / disabled
+  AuthRoute --> Customer : authentication failure
+end
+Customer -> AuthRoute : protected request
+AuthRoute -> Session : read ID, auth_version, last_activity
+AuthRoute -> DB : retrieve customer and compare version/status
+alt active, matching version, inactivity < 30 min
+  AuthRoute -> Session : refresh last_activity
+  AuthRoute --> Customer : authorized response (own data only)
+else invalid or expired
+  AuthRoute -> Session : clear authentication
+  AuthRoute --> Customer : redirect to login
+end
+@enduml

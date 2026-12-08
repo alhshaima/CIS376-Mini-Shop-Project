@@ -1,10 +1,19 @@
 {% extends "base.html" %}
 {% block title %}Products - Mini Shop{% endblock %}
 {% block content %}
-  <p class="text-uppercase text-primary fw-semibold mb-1">Student starter</p>
+  <p class="text-uppercase text-primary fw-semibold mb-1">Mini Shop</p>
   <h1 class="display-5 fw-bold">Products</h1>
-  <p class="text-secondary mb-4">Browse the inherited catalog and choose an item to learn more.</p>
+  <p class="text-secondary mb-4">Search, filter, or sort our products.</p>
 
+  <form method="get" action="/" class="card card-body shadow-sm mb-4">
+    <div class="row g-3 align-items-end">
+      <div class="col-md-5"><label class="form-label" for="q">Keyword</label><input id="q" class="form-control" name="q" value="{{ q }}" maxlength="150" placeholder="Search products"></div>
+      <div class="col-md-3"><label class="form-label" for="category">Category</label><select id="category" class="form-select" name="category"><option value="">All categories</option>{% for category in categories %}<option value="{{ category.id }}" {% if selected_category == category.id|string %}selected{% endif %}>{{ category.name }}</option>{% endfor %}</select></div>
+      <div class="col-md-4"><label class="form-label" for="sort">Sort by</label><select id="sort" name="sort" class="form-select">{% for value, label in [('name_asc','Name A–Z'),('name_desc','Name Z–A'),('price_asc','Price: low to high'),('price_desc','Price: high to low')] %}<option value="{{ value }}" {% if sort == value %}selected{% endif %}>{{ label }}</option>{% endfor %}</select></div>
+      <div class="col-12 d-flex flex-wrap gap-2"><button class="btn btn-primary">Apply</button><a href="/" class="btn btn-outline-secondary">Clear</a></div>
+    </div>
+  </form>
+  <p class="text-secondary">{{ products|length }} product(s) found</p>
   {% if products %}
     <div class="row g-4">
       {% for product in products %}
@@ -17,12 +26,18 @@
               <small class="text-primary">{{ product.category.name }}</small>
               <h2 class="h5 mt-1"><a class="text-dark text-decoration-none" href="/products/{{ product.id }}">{{ product.name }}</a></h2>
               <p class="text-secondary flex-grow-1">{{ product.description }}</p>
-              <div class="d-flex align-items-center justify-content-between">
+              <div class="d-flex flex-wrap gap-2 align-items-center justify-content-between">
                 <strong>${{ '%.2f'|format(product.price) }}</strong>
                 <form method="post" action="/cart/items/{{ product.id }}">
                   <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-                  <button class="btn btn-primary">Add to cart</button>
+                  <button class="btn btn-primary" {% if product.stock_quantity == 0 %}disabled{% endif %}>{{ "Out of stock" if product.stock_quantity == 0 else "Add to cart" }}</button>
                 </form>
+                {% if current_customer %}
+                <form method="post" action="{{ url_for('account.wishlist_add', product_id=product.id) }}" class="mt-2">
+                  <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                  <button class="btn btn-outline-primary">Add to wishlist</button>
+                </form>
+                {% endif %}
               </div>
             </div>
           </article>
@@ -33,4 +48,3 @@
     <div class="alert alert-secondary">No products found.</div>
   {% endif %}
 {% endblock %}
-

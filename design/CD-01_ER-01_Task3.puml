@@ -1,0 +1,83 @@
+@startuml
+title CD-01 / ER-01 — revised account and wishlist portion
+hide circle
+skinparam classAttributeIconSize 0
+class Customer {
+  id : INTEGER <<PK>>
+  full_name : VARCHAR(100)
+  email : VARCHAR(255) <<unique>>
+  password_hash : VARCHAR(255)
+  phone : VARCHAR(20) [optional]
+  address : VARCHAR(255) [optional]
+  account_status : VARCHAR(20)
+  created_at : DATETIME
+  auth_version : VARCHAR(64)
+  --
+  set_password()
+  check_password()
+}
+class Cart {
+  id : INTEGER <<PK>>
+  customer_id : INTEGER <<FK, unique>>
+  created_at : DATETIME
+  updated_at : DATETIME
+}
+class CartItem {
+  id : INTEGER <<PK>>
+  cart_id : INTEGER <<FK>>
+  product_id : INTEGER <<FK>>
+  quantity : INTEGER
+  added_at : DATETIME
+}
+class Wishlist {
+  id : INTEGER <<PK>>
+  customer_id : INTEGER <<FK, unique>>
+  created_at : DATETIME
+  updated_at : DATETIME
+}
+class WishlistItem {
+  id : INTEGER <<PK>>
+  wishlist_id : INTEGER <<FK>>
+  product_id : INTEGER <<FK>>
+  added_at : DATETIME
+}
+class Product {
+  id : INTEGER <<PK>>
+  stock_quantity : INTEGER
+}
+class Order {
+  id : INTEGER <<PK>>
+  customer_id : INTEGER <<nullable FK>>
+  checkout_token : VARCHAR(64) <<unique, nullable>>
+  status : VARCHAR(40)
+  --
+  next_status()
+  can_transition_to(status)
+}
+class OrderItem {
+  id : INTEGER <<PK>>
+  order_id : INTEGER <<FK>>
+  product_id : INTEGER
+  product_name : VARCHAR(120)
+  quantity : INTEGER
+  price_at_purchase : NUMERIC(10,2)
+}
+Customer "1" *-- "0..1" Cart
+Customer "1" *-- "0..1" Wishlist
+Customer "0..1" -- "0..*" Order
+Cart "1" *-- "0..*" CartItem
+Wishlist "1" *-- "0..*" WishlistItem
+Product "1" -- "0..*" CartItem
+Product "1" -- "0..*" WishlistItem
+Order "1" *-- "1..*" OrderItem
+note right of WishlistItem
+  UNIQUE(wishlist_id, product_id)
+end note
+note right of Customer
+  Rotate auth_version on password/status changes.
+  Delete only when no linked orders exist.
+end note
+note bottom of OrderItem
+  Historical product snapshot; product_id is not an enforced FK.
+end note
+@enduml

@@ -2,6 +2,7 @@
 
 import os
 import secrets
+import time
 from datetime import timedelta
 from decimal import Decimal
 
@@ -18,11 +19,14 @@ from flask import (
     url_for,
 )
 from pydantic import ValidationError
-from sqlalchemy import select
+from sqlalchemy import select, or_, update
+from sqlalchemy.exc import SQLAlchemyError
 
 from .database import SessionLocal
-from .models import Admin, Category, Order, OrderItem, Product
-from .schemas import CheckoutForm, ProductForm
+from .models import Admin, Category, Customer, Order, OrderItem, Product, CartItem, WishlistItem
+from .schemas import CheckoutForm, ProductForm, RegistrationForm, CustomerLoginForm, CartQuantityForm
+from .cart_storage import (get_cart_quantities, add_cart_item, update_cart_item,
+                           remove_cart_item, clear_persistent_cart)
 
 
 app = Flask(
@@ -34,7 +38,8 @@ app.config.update(
     SECRET_KEY=os.getenv("SECRET_KEY", "dev-only-change-me"),
     PERMANENT_SESSION_LIFETIME=timedelta(minutes=30),
     SESSION_COOKIE_SAMESITE="Lax",
-    SESSION_COOKIE_SECURE=False,  # Change to True when deployed with HTTPS.
+    SESSION_COOKIE_SECURE=os.getenv("SESSION_COOKIE_SECURE", "0") == "1",
+    SESSION_COOKIE_HTTPONLY=True,
 )
 
 
@@ -55,6 +60,33 @@ def close_db(error=None):
 @app.before_request
 def prepare_session():
     session.permanent = True
+    g.current_customer = None
+    now = time.time()
+    authenticated = "customer_id" in session or "admin_id" in session
+    if authenticated:
+        last = session.get("last_activity")
+        if not isinstance(last, (int, float)) or now - last >= 1800 or last > now:
+            session.clear()
+            session.permanent = True
+            flash("Your session has expired. Please log in again.", "warning")
+        else:
+            session["last_activity"] = now
+
+    if "customer_id" in session:
+        customer = get_db().get(Customer, session["customer_id"])
+        if (customer is not None and customer.account_status == "Active"
+                and session.get("auth_version") == customer.auth_version):
+            g.current_customer = customer
+        else:
+            session.clear()
+            session.permanent = True
+            flash("Your customer session has ended. Please log in again.", "danger")
+
+    if "admin_id" in session and get_db().get(Admin, session["admin_id"]) is None:
+        session.clear()
+        session.permanent = True
+        flash("Your administrator session has ended.", "danger")
+
     if "csrf_token" not in session:
         session["csrf_token"] = secrets.token_urlsafe(32)
 
@@ -68,22 +100,23 @@ def shared_page_values():
     return {
         "csrf_token": session.get("csrf_token", ""),
         "messages": messages,
-        "cart_count": sum(session.get("cart", {}).values()),
+        "cart_count": sum(get_cart_quantities(get_db()).values()),
         "current_admin": session.get("admin_username"),
+        "current_customer": g.get("current_customer"),
     }
 
 
 def check_csrf():
     saved_token = session.get("csrf_token", "")
     submitted_token = request.form.get("csrf_token", "")
-    if not saved_token or not secrets.compare_digest(saved_token, submitted_token):
+    if not saved_token or not secrets.compare_digest(saved_token.encode(), submitted_token.encode()):
         abort(400, description="Invalid form security token")
 
 
 def require_admin():
     if "admin_id" not in session:
         flash("Please log in as an administrator.", "danger")
-        return redirect(url_for("admin_login"), code=303)
+        return redirect(url_for("admin_login_page"), code=303)
     return None
 
 
@@ -95,25 +128,21 @@ def find_or_404(model, item_id):
 
 
 def cart_rows():
-    saved_cart = session.get("cart", {})
-    product_ids = [int(product_id) for product_id in saved_cart]
-    products = (
-        get_db().scalars(select(Product).where(Product.id.in_(product_ids))).all()
-        if product_ids
-        else []
-    )
-    rows = []
-    for product in products:
-        quantity = int(saved_cart.get(str(product.id), 0))
-        if quantity > 0:
-            rows.append(
-                {
-                    "product": product,
-                    "quantity": quantity,
-                    "line_total": product.price * quantity,
-                }
-            )
-    return rows
+    quantities = get_cart_quantities(get_db())
+    ids = [int(key) for key in quantities]
+    products = get_db().scalars(select(Product).where(Product.id.in_(ids))).all() if ids else []
+    return [{"product": p, "quantity": quantities[str(p.id)],
+             "line_total": p.price * quantities[str(p.id)]}
+            for p in products if type(quantities[str(p.id)]) is int and quantities[str(p.id)] > 0]
+
+
+def cart_total(rows):
+    return sum((r["line_total"] for r in rows), Decimal("0.00"))
+
+
+def checkout_cart_is_valid(rows):
+    return bool(rows) and len(rows) == len(get_cart_quantities(get_db())) and all(
+        r["product"].is_active and 0 < r["quantity"] <= r["product"].stock_quantity for r in rows)
 
 
 @app.route("/api/health")
@@ -123,11 +152,27 @@ def health_check():
 
 @app.route("/")
 def catalog():
-    # TODO (Milestone 4): add search, category filtering, sorting, and pagination.
-    products = get_db().scalars(
-        select(Product).where(Product.is_active.is_(True)).order_by(Product.name)
-    ).all()
-    return render_template("catalog.html", products=products)
+    database = get_db()
+    q = request.args.get("q", "").strip()[:150]
+    category = request.args.get("category", "")
+    sort = request.args.get("sort", "name_asc")
+    options = {"name_asc": Product.name.asc(), "name_desc": Product.name.desc(),
+               "price_asc": Product.price.asc(), "price_desc": Product.price.desc()}
+    if sort not in options:
+        sort = "name_asc"
+    categories = database.scalars(select(Category).order_by(Category.name)).all()
+    query = select(Product).where(Product.is_active.is_(True))
+    if q:
+        query = query.where(or_(Product.name.icontains(q, autoescape=True),
+                                Product.description.icontains(q, autoescape=True)))
+    if category:
+        if category.isascii() and category.isdecimal() and len(category) <= 10:
+            query = query.where(Product.category_id == int(category))
+        else:
+            category = ""
+    products = database.scalars(query.order_by(options[sort], Product.id)).all()
+    return render_template("catalog.html", products=products, categories=categories,
+                           q=q, selected_category=category, sort=sort)
 
 
 @app.route("/products/<int:product_id>")
@@ -141,99 +186,288 @@ def product_detail(product_id):
 @app.route("/cart/items/<int:product_id>", methods=["POST"])
 def add_to_cart(product_id):
     check_csrf()
-    product = find_or_404(Product, product_id)
-    if not product.is_active:
-        abort(404)
-    cart = session.get("cart", {})
-    key = str(product.id)
-    cart[key] = int(cart.get(key, 0)) + 1
-    session["cart"] = cart
-    flash(f"Added {product.name} to your cart.", "success")
-    return redirect(request.referrer or url_for("catalog"), code=303)
+    database = get_db()
+    try:
+        add_cart_item(database, product_id)
+    except ValueError as error:
+        database.rollback()
+        flash(str(error), "danger")
+        return redirect(url_for("view_cart"), code=303)
+    except SQLAlchemyError:
+        database.rollback()
+        flash("The product could not be added.", "danger")
+        return redirect(url_for("view_cart"), code=303)
+    flash("Product added to your cart.", "success")
+    return redirect(url_for("catalog"), code=303)
 
 
 @app.route("/cart")
 def view_cart():
     rows = cart_rows()
-    total = sum((row["line_total"] for row in rows), Decimal("0.00"))
-    return render_template("cart.html", rows=rows, total=total)
+    ids = {str(r["product"].id) for r in rows}
+    missing = [k for k in get_cart_quantities(get_db()) if k not in ids]
+    return render_template("cart.html", rows=rows, total=cart_total(rows), missing_items=missing)
+
+
+@app.route("/cart/items/<int:product_id>/update", methods=["POST"])
+def update_cart_quantity(product_id):
+    check_csrf()
+    database = get_db()
+    try:
+        form = CartQuantityForm(quantity=request.form.get("quantity", ""))
+        update_cart_item(database, product_id, form.quantity)
+    except ValidationError:
+        database.rollback()
+        flash("Quantity must be a positive whole number.", "danger")
+    except ValueError as error:
+        database.rollback()
+        flash(str(error), "danger")
+    except SQLAlchemyError:
+        database.rollback()
+        flash("The quantity could not be updated.", "danger")
+    else:
+        flash("Cart quantity updated.", "success")
+    return redirect(url_for("view_cart"), code=303)
 
 
 @app.route("/cart/items/<int:product_id>/remove", methods=["POST"])
 def remove_from_cart(product_id):
     check_csrf()
-    cart = session.get("cart", {})
-    cart.pop(str(product_id), None)
-    session["cart"] = cart
-    flash("Item removed from the cart.", "success")
+    database = get_db()
+    try:
+        remove_cart_item(database, product_id)
+    except SQLAlchemyError:
+        database.rollback()
+        flash("The item could not be removed.", "danger")
+    else:
+        flash("Item removed from the cart.", "success")
     return redirect(url_for("view_cart"), code=303)
+
+
+def checkout_view(rows, form, errors=None, status=200):
+    if not session.get("checkout_token"):
+        session["checkout_token"] = secrets.token_urlsafe(32)
+    return render_template("checkout.html", rows=rows, total=cart_total(rows),
+                           form=form, errors=errors or {}, checkout_token=session["checkout_token"]), status
 
 
 @app.route("/checkout")
 def checkout_page():
     rows = cart_rows()
-    if not rows:
-        flash("Your cart is empty.", "danger")
+    if not checkout_cart_is_valid(rows):
+        flash("Your cart is empty or contains invalid or unavailable products.", "danger")
         return redirect(url_for("view_cart"), code=303)
-    total = sum((row["line_total"] for row in rows), Decimal("0.00"))
-    return render_template("checkout.html", rows=rows, total=total, form={}, errors=[])
+    customer = g.current_customer
+    values = {"name": customer.full_name, "email": customer.email, "address": customer.address or ""} if customer else {}
+    return checkout_view(rows, values)
+
+
+def can_view_order(order):
+    if session.get("admin_id"):
+        return True
+    if order.customer_id is not None:
+        return g.current_customer is not None and g.current_customer.id == order.customer_id
+    return order.id in session.get("guest_receipts", [])
+
+
+def complete_checkout(order_id, guest):
+    if guest:
+        session["cart"] = {}
+        session["guest_receipts"] = list(dict.fromkeys(session.get("guest_receipts", []) + [order_id]))[-20:]
+    session.pop("checkout_token", None)
+    return redirect(url_for("order_confirmation", order_id=order_id), code=303)
 
 
 @app.route("/checkout", methods=["POST"])
 def submit_checkout():
     check_csrf()
+    database = get_db()
+    customer_id = g.current_customer.id if g.current_customer else None
+    token = request.form.get("checkout_token", "")
+    expected = session.get("checkout_token", "")
+    # A unique database token also protects concurrent repeated submissions.
+    if token and len(token) <= 64:
+        existing = database.scalar(select(Order).where(Order.checkout_token == token))
+        if existing is not None:
+            if can_view_order(existing):
+                return redirect(url_for("order_confirmation", order_id=existing.id), code=303)
+            if expected and secrets.compare_digest(token.encode(), expected.encode()) and existing.customer_id == customer_id:
+                return complete_checkout(existing.id, customer_id is None)
     rows = cart_rows()
-    if not rows:
-        flash("Your cart is empty.", "danger")
+    if not checkout_cart_is_valid(rows):
+        flash("Your cart is empty or contains invalid or unavailable products.", "danger")
         return redirect(url_for("view_cart"), code=303)
-
-    total = sum((row["line_total"] for row in rows), Decimal("0.00"))
-    values = {
-        "name": request.form.get("name", ""),
-        "email": request.form.get("email", ""),
-        "address": request.form.get("address", ""),
-    }
+    values = {key: request.form.get(key, "") for key in ("name", "email", "address")}
+    if not expected or not secrets.compare_digest(token.encode(), expected.encode()):
+        flash("Checkout has expired or changed. Please review your cart and try again.", "warning")
+        return redirect(url_for("checkout_page"), code=303)
     try:
         form = CheckoutForm(**values)
     except ValidationError as error:
-        return (
-            render_template(
-                "checkout.html",
-                rows=rows,
-                total=total,
-                form=values,
-                errors=[item["msg"] for item in error.errors()],
-            ),
-            422,
-        )
-
-    order = Order(
-        customer_name=form.name,
-        email=str(form.email),
-        address=form.address,
-        total=total,
-    )
-    for row in rows:
-        product = row["product"]
-        order.items.append(
-            OrderItem(
-                product_id=product.id,
-                product_name=product.name,
-                quantity=row["quantity"],
-                price_at_purchase=product.price,
-            )
-        )
-    database = get_db()
-    database.add(order)
-    database.commit()
-    database.refresh(order)
-    session["cart"] = {}
-    return redirect(url_for("order_confirmation", order_id=order.id), code=303)
+        errors = {item["loc"][0]: item["msg"] for item in error.errors()}
+        return checkout_view(rows, values, errors, 422)
+    try:
+        # Serialize SQLite checkout writers, then re-read current stock and cart.
+        database.rollback()
+        if database.get_bind().dialect.name == "sqlite":
+            database.connection().exec_driver_sql("BEGIN IMMEDIATE")
+        existing = database.scalar(select(Order).where(Order.checkout_token == token))
+        if existing is not None:
+            if existing.customer_id != customer_id:
+                raise ValueError("Invalid checkout token.")
+            order_id = existing.id
+            database.rollback()
+            return complete_checkout(order_id, customer_id is None)
+        if customer_id is not None:
+            current = database.get(Customer, customer_id)
+            if current is None or current.account_status != "Active" or current.auth_version != session.get("auth_version"):
+                raise ValueError("Your account session is no longer valid. Please log in again.")
+        rows = cart_rows()
+        if not checkout_cart_is_valid(rows):
+            raise ValueError("The cart changed or stock is no longer available.")
+        total = cart_total(rows)
+        if total > Decimal("99999999.99"):
+            raise ValueError("Order total is too large.")
+        order = Order(customer_id=customer_id, checkout_token=token,
+                      customer_name=form.name, email=str(form.email), address=form.address,
+                      total=total, status="Created")
+        for row in rows:
+            product = row["product"]
+            order.items.append(OrderItem(product_id=product.id, product_name=product.name,
+                                         quantity=row["quantity"], price_at_purchase=product.price))
+            result = database.execute(update(Product).where(Product.id == product.id,
+                Product.is_active.is_(True), Product.stock_quantity >= row["quantity"])
+                .values(stock_quantity=Product.stock_quantity - row["quantity"]))
+            if result.rowcount != 1:
+                raise ValueError("Stock changed during checkout. Please review your cart.")
+        database.add(order)
+        database.flush()
+        order_id = order.id
+        if customer_id is not None:
+            clear_persistent_cart(database)
+        database.commit()
+    except (SQLAlchemyError, ValueError) as error:
+        database.rollback()
+        try:
+            existing = database.scalar(select(Order).where(Order.checkout_token == token))
+        except SQLAlchemyError:
+            database.rollback()
+            existing = None
+        if existing is not None and existing.customer_id == customer_id:
+            return complete_checkout(existing.id, customer_id is None)
+        flash(str(error) if isinstance(error, ValueError) else
+              "Your order could not be completed. Your cart has been preserved.", "danger")
+        return redirect(url_for("view_cart"), code=303)
+    return complete_checkout(order_id, customer_id is None)
 
 
 @app.route("/orders/<int:order_id>/confirmation")
 def order_confirmation(order_id):
-    return render_template("confirmation.html", order=find_or_404(Order, order_id))
+    order = find_or_404(Order, order_id)
+    if not can_view_order(order):
+        abort(404)
+    return render_template("confirmation.html", order=order)
+
+
+# Customer authentication (FR-ACC-01 through FR-ACC-05, FR-ACC-08).
+@app.route("/register", methods=["GET", "POST"])
+def customer_register():
+    if g.current_customer is not None:
+        return redirect(url_for("catalog"), code=303)
+    if request.method == "GET":
+        return render_template("register.html", form={}, errors=[])
+
+    check_csrf()
+    values = {
+        "full_name": request.form.get("full_name", ""),
+        "email": request.form.get("email", ""),
+        "password": request.form.get("password", ""),
+    }
+    public_values = {key: values[key] for key in ("full_name", "email")}
+    try:
+        form = RegistrationForm(**values)
+    except ValidationError as error:
+        return render_template("register.html", form=public_values,
+                               errors=[item["msg"] for item in error.errors()]), 422
+
+    database = get_db()
+    existing = database.scalar(select(Customer).where(Customer.email == str(form.email)))
+    if existing is not None:
+        return render_template("register.html", form=public_values,
+                               errors=["That email address is already registered."]), 422
+
+    customer = Customer(full_name=form.full_name, email=str(form.email), account_status="Active")
+    customer.set_password(form.password)
+    try:
+        database.add(customer)
+        database.commit()
+    except SQLAlchemyError:
+        database.rollback()
+        return render_template("register.html", form=public_values,
+                               errors=["Account could not be saved. Please try again."]), 422
+    flash("Registration successful. Please log in.", "success")
+    return redirect(url_for("customer_login"), code=303)
+
+
+@app.route("/login", methods=["GET", "POST"])
+def customer_login():
+    if g.current_customer is not None:
+        return redirect(url_for("catalog"), code=303)
+    if request.method == "GET":
+        return render_template("login.html", form={}, errors=[])
+
+    check_csrf()
+    values = {"email": request.form.get("email", ""),
+              "password": request.form.get("password", "")}
+    public_values = {"email": values["email"]}
+    try:
+        form = CustomerLoginForm(**values)
+    except ValidationError:
+        return render_template("login.html", form=public_values,
+                               errors=["Enter a valid email address and password."]), 422
+
+    customer = get_db().scalar(select(Customer).where(Customer.email == str(form.email)))
+    if customer is None or not customer.check_password(form.password) or customer.account_status != "Active":
+        return render_template("login.html", form=public_values,
+                               errors=["Invalid email or password." ]), 401
+
+    from .cart_storage import merge_guest_cart
+    database = get_db()
+    customer_id = customer.id
+    guest_cart = dict(session.get("cart", {}))
+    warnings = []
+    if guest_cart:
+        try:
+            warnings = merge_guest_cart(database, customer_id, guest_cart)
+            database.commit()
+        except SQLAlchemyError:
+            database.rollback()
+            return render_template("login.html", form=public_values, errors=[
+                "Your cart could not be transferred. Your guest cart has been preserved. Please try again."]), 503
+    session.clear()
+    session.permanent = True
+    session["csrf_token"] = secrets.token_urlsafe(32)
+    session["customer_id"] = customer_id
+    session["auth_version"] = customer.auth_version
+    session["last_activity"] = time.time()
+    flash("You are now logged in.", "success")
+    if guest_cart and not warnings:
+        flash("Your guest cart has been transferred successfully.", "success")
+    for warning in warnings:
+        flash(warning, "warning")
+    return redirect(url_for("catalog"), code=303)
+
+
+@app.route("/logout", methods=["POST"])
+def customer_logout():
+    check_csrf()
+    session.pop("customer_id", None)
+    session.pop("auth_version", None)
+    session.pop("last_activity", None)
+    session.pop("checkout_token", None)
+    session["csrf_token"] = secrets.token_urlsafe(32)
+    flash("You have been logged out.", "success")
+    return redirect(url_for("catalog"), code=303)
 
 
 @app.route("/admin/login")
@@ -250,6 +484,7 @@ def admin_login():
     if admin and admin.check_password(password):
         session.clear()
         session["admin_id"] = admin.id
+        session["last_activity"] = time.time()
         session["admin_username"] = admin.username
         flash("Welcome to the admin area.", "success")
         return redirect(url_for("admin_dashboard"), code=303)
@@ -305,6 +540,7 @@ def product_form_values():
         "name": request.form.get("name", ""),
         "description": request.form.get("description", ""),
         "price": request.form.get("price", ""),
+        "stock_quantity": request.form.get("stock_quantity", ""),
         "image_url": request.form.get("image_url", ""),
         "category_id": request.form.get("category_id", ""),
         "is_active": request.form.get("is_active") == "on",
@@ -312,7 +548,7 @@ def product_form_values():
 
 
 def category_is_valid(category_id):
-    return category_id.isdigit() and get_db().get(Category, int(category_id)) is not None
+    return category_id.isascii() and category_id.isdecimal() and len(category_id) <= 10 and get_db().get(Category, int(category_id)) is not None
 
 
 @app.route("/admin/products/new")
@@ -369,7 +605,14 @@ def admin_product_delete(product_id):
     if login_redirect:
         return login_redirect
     check_csrf()
-    get_db().delete(find_or_404(Product, product_id))
+    product = find_or_404(Product, product_id)
+    if get_db().scalar(select(CartItem.id).where(CartItem.product_id == product_id).limit(1)) is not None:
+        flash("This product is in a customer cart. Deactivate it instead of deleting it.", "warning")
+        return redirect(url_for("admin_dashboard"), code=303)
+    if get_db().scalar(select(WishlistItem.id).where(WishlistItem.product_id == product_id).limit(1)) is not None:
+        flash("This product is saved in a wishlist. Deactivate it instead of deleting it.", "warning")
+        return redirect(url_for("admin_dashboard"), code=303)
+    get_db().delete(product)
     get_db().commit()
     flash("Product deleted.", "success")
     return redirect(url_for("admin_dashboard"), code=303)
@@ -433,3 +676,8 @@ def admin_category_delete(category_id):
 @app.errorhandler(404)
 def not_found(error):
     return render_template("404.html"), 404
+
+
+# Register Task 3 routes after the inherited routes and helpers are defined.
+from .account_routes import account_bp
+app.register_blueprint(account_bp)

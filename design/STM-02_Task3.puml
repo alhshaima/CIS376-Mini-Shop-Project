@@ -1,0 +1,15 @@
+@startuml
+title STM-02 — Customer Account State Machine (revised deletion guard)
+[*] --> Active : register / admin creates
+Active --> Disabled : admin disables / rotate auth_version
+Disabled --> Active : admin enables / rotate auth_version
+Active --> Deleted : admin deletes [no linked orders]
+Disabled --> Deleted : admin deletes [no linked orders]
+Active --> Active : delete rejected [linked orders exist]
+Disabled --> Disabled : delete rejected [linked orders exist]
+Deleted --> [*]
+note right of Deleted
+  Remove account, cart, wishlist and dependent items.
+  Do not delete historical orders.
+end note
+@enduml

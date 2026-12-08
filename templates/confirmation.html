@@ -1,12 +1,15 @@
 {% extends "base.html" %}
 {% block title %}Order confirmed - Mini Shop{% endblock %}
 {% block content %}
-  <div class="card card-body shadow-sm text-center mx-auto p-5" style="max-width: 42rem">
-    <div class="display-3 text-success">✓</div>
-    <h1 class="fw-bold">Order received</h1>
-    <p class="text-secondary">Thanks, {{ order.customer_name }}. Your mock order number is <strong>#{{ order.id }}</strong>.</p>
-    <p>Total: <strong>${{ '%.2f'|format(order.total) }}</strong></p>
-    <a href="/">Return to products</a>
-  </div>
+<div class="card card-body shadow-sm mx-auto p-3 p-md-5" style="max-width: 48rem">
+  <h1 class="fw-bold text-success">Order received</h1>
+  <p>Thanks, {{ order.customer_name }}. Your mock order number is <strong>#{{ order.id }}</strong>.</p>
+  <p>Status: <strong>{{ order.status }}</strong></p>
+  <div class="table-responsive"><table class="table align-middle"><thead><tr><th>Product</th><th>Quantity</th><th>Unit price</th><th>Subtotal</th></tr></thead>
+    <tbody>{% for item in order.items %}<tr><td>{{ item.product_name }}</td><td>{{ item.quantity }}</td><td>${{ '%.2f'|format(item.price_at_purchase) }}</td><td>${{ '%.2f'|format(item.line_total) }}</td></tr>{% endfor %}</tbody>
+  </table></div>
+  <p class="fs-5">Total: <strong>${{ '%.2f'|format(order.total) }}</strong></p>
+  {% if current_customer and order.customer_id == current_customer.id %}<a class="btn btn-outline-primary mb-2 align-self-start" href="{{ url_for('account.orders') }}">Order history</a>{% endif %}
+  <a class="btn btn-primary align-self-start" href="/">Return to products</a>
+</div>
 {% endblock %}
-

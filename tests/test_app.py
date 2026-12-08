@@ -6,7 +6,7 @@ from sqlalchemy.orm import sessionmaker
 
 import mini_shop.main as main_module
 from mini_shop.database import Base
-from mini_shop.models import Admin, Category, Order, Product
+from mini_shop.models import Admin, Category, Customer, Order, Product
 
 
 @pytest.fixture()
@@ -26,6 +26,7 @@ def database_factory(tmp_path):
                 name="Test Product",
                 description="Example",
                 price="10.00",
+                stock_quantity=10,
                 category=category,
             )
         )
@@ -42,13 +43,12 @@ def database_factory(tmp_path):
 def client(database_factory, monkeypatch):
     monkeypatch.setattr(main_module, "SessionLocal", database_factory)
     main_module.app.config.update(TESTING=True, SECRET_KEY="test-secret-key")
-    with main_module.app.test_client() as test_client:
-        yield test_client
+    yield main_module.app.test_client()
 
 
 def csrf_from(response):
     html = response.get_data(as_text=True)
-    match = re.search(r'name="csrf_token" value="([^"]+)"', html)
+    match = re.search(r'name="csrf_token"\s+value="([^"]+)"', html)
     assert match is not None
     return match.group(1)
 
@@ -98,11 +98,14 @@ def test_admin_can_log_in(client):
 def test_checkout_creates_order(client, database_factory):
     csrf = csrf_from(client.get("/"))
     client.post("/cart/items/1", data={"csrf_token": csrf})
-    csrf = csrf_from(client.get("/checkout"))
+    page = client.get("/checkout")
+    csrf = csrf_from(page)
+    token = checkout_token_from(page)
     response = client.post(
         "/checkout",
         data={
             "csrf_token": csrf,
+            "checkout_token": token,
             "name": "Student Tester",
             "email": "student@example.edu",
             "address": "100 College Avenue",
@@ -115,3 +118,67 @@ def test_checkout_creates_order(client, database_factory):
         order = database.scalar(select(Order))
         assert order is not None
         assert order.items[0].product_name == "Test Product"
+
+
+def register_test_customer(client):
+    csrf = csrf_from(client.get("/register"))
+    return client.post("/register", data={"csrf_token": csrf, "full_name": "Test Customer",
+                       "email": "customer@example.com", "password": "test-password"})
+
+
+def test_customer_registration(client, database_factory):
+    assert register_test_customer(client).status_code == 303
+    with database_factory() as database:
+        customer = database.scalar(select(Customer))
+        assert customer is not None
+        assert customer.password_hash != "test-password"
+        assert customer.check_password("test-password")
+        assert customer.account_status == "Active"
+
+
+def test_duplicate_registration(client):
+    assert register_test_customer(client).status_code == 303
+    assert register_test_customer(client).status_code == 422
+
+
+def test_customer_login_logout(client):
+    register_test_customer(client)
+    csrf = csrf_from(client.get("/login"))
+    response = client.post("/login", data={"csrf_token": csrf, "email": "customer@example.com",
+                           "password": "test-password"}, follow_redirects=True)
+    assert response.status_code == 200
+    with client.session_transaction() as saved:
+        assert saved.get("customer_id") is not None
+        assert "admin_id" not in saved
+    csrf = csrf_from(response)
+    assert client.post("/logout", data={"csrf_token": csrf}).status_code == 303
+    with client.session_transaction() as saved:
+        assert "customer_id" not in saved
+
+
+def test_customer_wrong_password(client):
+    register_test_customer(client)
+    csrf = csrf_from(client.get("/login"))
+    assert client.post("/login", data={"csrf_token": csrf, "email": "customer@example.com",
+                       "password": "wrong-password"}).status_code == 401
+    with client.session_transaction() as saved:
+        assert "customer_id" not in saved
+
+
+def test_disabled_customer_login(client, database_factory):
+    register_test_customer(client)
+    with database_factory() as database:
+        customer = database.scalar(select(Customer))
+        customer.account_status = "Disabled"
+        database.commit()
+    csrf = csrf_from(client.get("/login"))
+    assert client.post("/login", data={"csrf_token": csrf, "email": "customer@example.com",
+                       "password": "test-password"}).status_code == 401
+    with client.session_transaction() as saved:
+        assert "customer_id" not in saved
+
+
+def checkout_token_from(response):
+    match = re.search(r'name="checkout_token"\s+value="([^"]+)"', response.get_data(as_text=True))
+    assert match is not None
+    return match.group(1)

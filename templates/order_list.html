@@ -1,0 +1,12 @@
+{% extends "base.html" %}
+{% block title %}{{ 'Manage orders' if admin else 'Order history' }} - Mini Shop{% endblock %}
+{% block content %}
+<h1 class="fw-bold mb-4">{{ 'Manage orders' if admin else 'Order history' }}</h1>
+{% if orders %}
+<div class="card shadow-sm table-responsive"><table class="table align-middle mb-0">
+<thead><tr><th>Order</th><th>Date (UTC)</th>{% if admin %}<th>Customer</th>{% endif %}<th>Status</th><th>Total</th><th>Details</th></tr></thead>
+<tbody>{% for order in orders %}<tr><td>#{{ order.id }}</td><td>{{ order.created_at.strftime('%Y-%m-%d %H:%M') }}</td>{% if admin %}<td>{{ order.customer_name }} <small class="text-secondary">({{ 'Registered' if order.customer_id else 'Guest' }})</small></td>{% endif %}<td>{{ order.status }}</td><td>${{ '%.2f'|format(order.total) }}</td><td><a class="btn btn-sm btn-outline-primary" href="{{ url_for('account.admin_order_detail' if admin else 'account.order_detail', order_id=order.id) }}">View details</a></td></tr>{% endfor %}</tbody>
+</table></div>
+{% else %}<div class="alert alert-secondary">{{ 'No customer orders are available.' if admin else 'You have no previous orders.' }}</div>{% endif %}
+<a class="btn btn-outline-secondary mt-3" href="{{ url_for('admin_dashboard' if admin else 'catalog') }}">{{ 'Back to dashboard' if admin else 'Continue shopping' }}</a>
+{% endblock %}
